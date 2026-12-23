@@ -17,12 +17,12 @@ cat("Run Information")
   Date_Run = "12/18/26"
   Run_by = "Allison Myers-Pigg"
   Script_run_by = "Allison Myers-Pigg"
-  run_notes = "NA"
+  run_notes = "There was a small leak before this run, after tightening the leak blanks were running high. This caused the C check standards to come in high. All blanks were still much lower than sample values, so let run proceed. Consider blank subtracting this run."
   
   #file path and name for summary file 
-    raw_file_name = "tmp_doc_raw_data_2021/20261218_Data_Raw_NPOC_TN_COMPASS_TMP_PreEvent2021.txt" 
+    raw_file_name = "tmp_doc_raw_data_2021/20261218_Data_Summary_TEMPEST_archive_porewater_2021.txt" 
   #file path and name for the all peaks file 
-    raw_allpeaks_name = "tmp_doc_raw_data_2021/20261218_Data_Raw_allpeaks.txt"
+    raw_allpeaks_name = "tmp_doc_raw_data_2021/20261218_Data_Raw_TEMPEST_archive_porewater_2021.txt"
   #file path and name for processed data after QAQC
     processed_file_name = "tmp_doc_processed_data_2021/TMP_PW_DOC_Processed_202612_2021data.csv"
 
@@ -84,7 +84,7 @@ cat("Setup")
 
    #does this need to be updated for my TOC system? Maybe!
 #Set time zone 
-  common_tz = "Etc/GMT+5"
+  common_tz = "GMT-8"
   Sys.setenv(TZ = "America/New_York")
   
 #plot indicators 
@@ -95,41 +95,87 @@ anyas_colors <- c('springgreen2', 'cyan2', 'violetred2')
 
 Update this to pull the mapping file for the archived samples. 
 ##Pull in active porewater inventory
-```{r Pull in active porewater tracking inventory sheet from Google Drive, include=FALSE}
 
-#Run these to pull the TEMPEST porewater metadata into GitHub if not already there
-
-##link directory to google drive folder
-directory <- "https://drive.google.com/drive/folders/1oEeiU48OULo0UOu0np3l1JhYYEQcnw7e"
-
-#filter to necessary files
-files_pulse <- drive_ls(directory) %>%
-filter(grepl("TEMPEST_PorewaterInventory_May2022_Present_updated", name))
-
-#download files to local drive
-lapply(c(files_pulse$name), drive_download,
-overwrite = TRUE)
-
-sheet_names <- excel_sheets("TEMPEST_PorewaterInventory_May2022_Present_updated.xlsx")
-sheet_names
-
-raw_metadata_lys <- read_excel("TEMPEST_PorewaterInventory_May2022_Present_updated.xlsx", sheet = "Porewater - Individual", skip = 4)
-raw_metadata_sce <- read_excel("TEMPEST_PorewaterInventory_May2022_Present_updated.xlsx", sheet = "Source Water", skip = 4)
-raw_metadata_ro <- read_excel("TEMPEST_PorewaterInventory_May2022_Present_updated.xlsx", sheet = "Runoff", skip = 4) 
-
-#merge metadata
-raw_metadata_all <- bind_rows(raw_metadata_lys, raw_metadata_sce, raw_metadata_ro)
-
-#select SO4/Cl samples 
-raw_metadata <- raw_metadata_all %>% 
-  filter(str_detect(Sample_ID, "DOC")) %>% 
-  rename(sample_name = Sample_ID) %>%
-  mutate(sample_name = gsub("-", "_", sample_name)) %>%
-  mutate(sample_name = gsub("_PW_", "_", sample_name)) %>%
-  mutate(sample_name = gsub("_DOC_", "_", sample_name))
-
+```{r pull in mapping file}
+mapping_file = "TEMPEST_pre-treatment_2021_samplelist.xlsx"
+mapping <- read_excel(mapping_file, sheet ="Mar-May 2021") %>%
+    rename(sample_name = Random_ID)
 ```
 
+## Import and Format Metadata
+Archive samples directory https://docs.google.com/spreadsheets/d/16ZXRfcsiRYxJbIjK0lnvi4wECb7LAc2O/edit?gid=487780970#gid=487780970
+
+## Import and Format Metadata
+```{r import metadata for archive samples}
+library(googledrive)
+
+# Google Drive metadata link
+metadata_url <- "https://docs.google.com/spreadsheets/d/16ZXRfcsiRYxJbIjK0lnvi4wECb7LAc2O/edit?gid=487780970#gid=487780970"
+
+# Define local filename
+metadata_file <- "TEMPEST_PorewaterInventory_2021_Archive_updated.xlsx"
+
+# Download metadata if not already saved locally
+if (!file.exists(metadata_file)) {
+  drive_download(
+    as_id(metadata_url),
+    path = metadata_file,
+    overwrite = TRUE
+  )
+}
+
+metadata <- read_excel(
+  metadata_file,
+  sheet = "Monthly Totals - All",
+  skip = 1
+) %>%
+
+  # Remove additional header row
+  slice(-1) %>%
+
+  # Standardize column names
+  rename(
+    plot = Plot,
+    grid = `Grid Square`,
+    depth = `Depth (cm)`,
+    sample_type = `P. type`
+  ) %>%
+
+  # Retain lysimeter samples only
+  filter(sample_type == "Lysimeter") %>%
+  select(-sample_type) %>%
+
+  # Convert monthly volumes to long format
+  pivot_longer(
+    cols = -c(plot, grid, depth),
+    names_to = "sampling_month",
+    values_to = "total_vol_ml",
+    values_transform = list(total_vol_ml = as.character)
+  ) %>%
+
+  # Standardize formatting to match analytical data
+  mutate(
+    plot = recode(
+      str_to_upper(str_trim(plot)),
+      "CONTROL" = "Control",
+      "FRESHWATER" = "Freshwater",
+      "SEAWATER" = "Saltwater"
+    ),
+    grid = str_to_upper(str_trim(grid)),
+    depth = paste0(depth, "cm"),
+    sampling_month = my(str_remove_all(sampling_month, "'")),
+    total_vol_ml = as.numeric(total_vol_ml)
+  )
+
+# Review formatted metadata
+head(metadata)
+
+# Confirm plot names, grids, depths and sampling months
+unique(metadata$plot)
+unique(metadata$grid)
+unique(metadata$depth)
+unique(metadata$sampling_month)
+```
 
 
 \newpage
@@ -154,7 +200,7 @@ read_curve <- function(data){
   read_delim(file = data, skip = 10, delim = "\t", show_col_types = FALSE) %>% 
     rename(sample_name = `Sample Name`,
            analyte = `Analysis(Inj.)`,
-           concentration = `Conc.`,
+          concentration = `Conc.`,
            area = Area,
            manual_dilution = `Manual Dilution`,
            excluded = Excluded,
@@ -190,8 +236,8 @@ cat("Assess the Standard Curve")
 
 #filter standards out of the raw data 
 stds_all <- raw_allpeaks_name %>% 
-  map_df(read_curve) %>% 
-  filter(grepl("Cal", sample_name)) %>% 
+  map_df(read_curve)%>% 
+  filter(grepl("_0-", sample_name)) %>% 
   dplyr::rename(
         standard_C_ppm = npoc_raw,
         standard_N_ppm = tdn_raw) %>%
@@ -374,92 +420,10 @@ dat_raw <- dat_raw %>%
   )
 
 ```
+Both C curves look good, and similar to each other. Retaining the calcuation with the first curve from the run file.
 
 \newpage
-
-## Assess Check Standards 
-```{r Check Standards, echo=FALSE}
-
-cat("Assess the Check Standards")
-
-#call to checkstds orrrr Pull out check standards from raw file 
-chks_raw <- raw_file_name %>% 
-  map_df(read_data) %>% 
-  filter(grepl("CKSTD*_1ppmCN", sample_name)) %>% # filter to TMP samples only
-  bind_rows() 
-
-chks_raw <- chks_raw %>% 
-  mutate(rep = row_number())
-
-
-#RSV of standards 
-chks_C_rsv <- ((sd(chks_raw$npoc_raw))/mean(chks_raw$npoc_raw))
-chks_N_rsv <- ((sd(chks_raw$tdn_raw))/mean(chks_raw$tdn_raw))
-
-#write out to user about whether or not to continue 
-ifelse(chks_C_rsv >= chk_flag, "Carbon CHECK STANDARD RSD TOO HIGH - REASSESS", "Carbon Check Standard RSD within Range")
-ifelse(chks_N_rsv >= chk_flag, "Nitrogen CHECK STANDARD RSD TOO HIGH - REASSESS", "Nitrogen Check Standard RSD within Range")
-
-#calculate percent difference between check standards & expected concentration 
-#flag if the percent difference is over X% (defined in setup)
-#calculate percent difference of check standards 
-chks_raw$C_diff <- ((chks_raw$npoc_raw - chk_std_c)/((chks_raw$npoc_raw + chk_std_c)/2)) * 100
-chks_raw$C_diff_flag <-  ifelse(abs(chks_raw$C_diff) <= chk_conc_flag, 'YES', 'NO, rerun')
-
-chks_raw$N_diff <- ((chks_raw$tdn_raw - chk_std_n)/((chks_raw$tdn_raw + chk_std_n)/2)) * 100
-chks_raw$N_diff_flag <-  ifelse(abs(chks_raw$N_diff) <= chk_conc_flag, 'YES', 'NO, rerun')
-
-#now plot the Ch4 concentrations and the CO2 concentrations vs. the expected concentration 
-#then also make the color the percent difference between the expected and observed concentration
-c_chks <-  ggplot(data = chks_raw, aes(x = rep, y = npoc_raw, fill=C_diff_flag)) +
-       geom_bar(stat = 'identity') + 
-        scale_fill_manual(values = c("YES" = "darkgreen", "NO, rerun" = "darkgrey")) +
-        theme_classic() + labs(x= " ", y="NPOC (mg/L)", title="Check Stds: NPOC") + 
-        theme(legend.position="bottom") +  geom_hline(yintercept=chk_std_c,
-              linetype="dashed", color = "black", linewidth=1) + 
-              guides(fill=guide_legend(title="% Difference <10%"))
-
-
-n_chks <-  ggplot(data = chks_raw, aes(x = rep, y = tdn_raw, fill=N_diff_flag)) +
-       geom_bar(stat = 'identity') + 
-       scale_fill_manual(values = c("YES" = "darkgreen", "NO, rerun" = "darkgrey")) +
-        theme_classic() + labs(x= " ", y="TN  (mg/L)", title="Check Stds: TN") + 
-        theme(legend.position="bottom") +  geom_hline(yintercept=chk_std_n,
-              linetype="dashed",  color = "black", linewidth=1) + 
-              guides(fill=guide_legend(title="% Difference <10%"))
-
-ggarrange(c_chks, n_chks, nrow=1, ncol=2)
-
-#calculate the percent of check standards that are within the range based on the flag 
-c_chks_percent <- (sum(chks_raw$C_diff_flag == "YES")/nrow(chks_raw))*100
-n_chks_percent <- (sum(chks_raw$N_diff_flag == "YES")/nrow(chks_raw))*100
-
-#report out if flags indicate need for rerun
-ifelse(c_chks_percent >= chks_flag, ">60% of Carbon Check Standards are within range of the expected concentration",
-       "<60% of Carbon Check Standards are within range of the expected concentration - REASSESS")
-ifelse(n_chks_percent >= chks_flag,">60% of Nitrogen Check Standards are within range of the expected concentration",
-       "<60% of Nitrogen Check Standards are within range of the expected concentration - REASSESS")
-
-#write out a flag to the sample dataframe if less than 60% of the checks are within the expected CV
-if (c_chks_percent <= chks_flag) {
-  dat_raw$npoc_flag <- ifelse(
-    dat_raw$npoc_flag != "",
-    paste0(dat_raw$npoc_flag, "; NPOC checks out of range"),
-    "NPOC checks out of range"
-  )
-}
-
-if (n_chks_percent <= chks_flag) {  # assuming you have tn_chks_percent similarly
-  dat_raw$tdn_flag <- ifelse(
-    dat_raw$tdn_flag != "",
-    paste0(dat_raw$tdn_flag, "; TN checks out of range"),
-    "TN checks out of range"
-  )
-}
-
-```
-
-\newpage
+Assessing blanks first, since I know they are high. I will need to blank correct the check standards but I am not going to worry about it for the samples unless they are high enough to impact my signal, per the check below. 
 
 ## Assess Blanks 
 ```{r Check Blanks, echo=FALSE}
@@ -469,7 +433,8 @@ cat("Assess Blanks")
 #Pull out check standards from raw file 
 blks_raw <- raw_file_name %>% 
   map_df(read_data) %>% 
-  filter(grepl("DI", sample_name)) %>% # filter to TMP samples only
+  filter(grepl("Blank", sample_name)) %>% # filter to blanks only
+  filter(!grepl("CondBlank", sample_name)) %>%   
   bind_rows() 
 
 blks_raw <- blks_raw %>% 
@@ -546,103 +511,339 @@ if (n_blks_percent <= chks_flag) {  # assuming you have tn_chks_percent similarl
 
 ```
 
-\newpage
+Blanks are high this is likely why checks were coming back too high. They're still much lower than samples so I am going to NOT blank correct samples. But I will do the checks, by the lowest nearest neighbor blank concentration. Moved the check chunk to below to accommodate this analysis.
 
-## Assess Duplicates   
-```{r Check Duplicates, echo=FALSE}
 
-cat("Assess Duplicates")
+## Assess Check Standards 
+```{r Check Standards, echo=FALSE}
 
-#Take a look at the raw data 
-  #head(dat_raw)
+cat("Assess the Check Standards")
 
-#pull out any rows that have "dup" in the sample_name column
-dups <- dat_raw %>%  
-  select(!c(npoc_flag, tdn_flag)) %>%
-  filter(str_detect(sample_name, "dup"))      #have to change this to match data
+# Import raw data and preserve analytical run order
+chks_raw <- raw_file_name %>%
+  map_dfr(read_data, .id = "run_file") %>%
+  group_by(run_file) %>%
+  mutate(
+    run_order = row_number(),
+    is_blank = grepl("Blank", sample_name) &
+               !grepl("CondBlank", sample_name),
+    is_check = grepl("CKSTD", sample_name),
+    check_number = cumsum(is_check)
+  ) %>%
 
-#create a new dataframe and remove dups from sample dataframe 
-dat_raw2 <- dat_raw %>%  
-  filter(!str_detect(sample_name, "dup")) 
+  # Identify neighboring blanks for each check
+  # First check: two preceding blanks
+  # Subsequent checks: preceding and following blanks
+  mutate(
+    blank_neighbors = map(run_order, function(i) {
+      before <- which(is_blank & run_order < i)
+      after  <- which(is_blank & run_order > i)
 
-#remove the dup from these IDs so we will have duplicate sample names
-dups$sample_name<-gsub("_dup","",as.character(dups$sample_name))
-dups <- dups[ ,-c(4)] #remove the run date time for 
-colnames(dups) <- c('sample_name', 'npoc_raw_dup', "tdn_raw_dup")
-head(dups)
+      if (!is_check[i]) {
+        integer(0)
+      } else if (check_number[i] == 1) {
+        tail(before, 2)
+      } else {
+        c(tail(before, 1), head(after, 1))
+      }
+    }),
 
-QAdups <- merge(dat_raw2, dups)
-head(QAdups)
+    # Select minimum neighboring blank concentration
+    blk_local_c = map_dbl(blank_neighbors, ~
+      if (length(.x) == 2) min(npoc_raw[.x]) else NA_real_),
+    blk_local_n = map_dbl(blank_neighbors, ~
+      if (length(.x) == 2) min(tdn_raw[.x]) else NA_real_)
+  ) %>%
 
-df2 <- as.data.frame(QAdups$npoc_raw)
-df2$dups <- QAdups$npoc_raw_dup
+  # Retain check standards only
+  filter(is_check) %>%
+  ungroup() %>%
 
-df2$sds <- apply(df2,1,sd)
-df2$mean <- apply(df2, 1, mean)
+  # Preserve uncorrected concentrations
+  rename(
+    npoc_uncorrected = npoc_raw,
+    tdn_uncorrected = tdn_raw
+  ) %>%
 
-QAdups$npoc_dups_cv <- (df2$sds/df2$mean) * 100
-QAdups$npoc_dups_cv_flag <-  ifelse(QAdups$npoc_dups_cv <10, 'YES', 'NO, rerun')
+  # Apply conservative local blank correction
+  mutate(
+    npoc_raw = npoc_uncorrected - blk_local_c,
+    tdn_raw = tdn_uncorrected - blk_local_n,
+    rep = row_number()
+  )
 
-df3 <- as.data.frame(QAdups$tdn_raw)
-df3$dups <- QAdups$tdn_raw_dup
 
-df3$sds <- apply(df3,1,sd)
-df3$mean <- apply(df3, 1, mean)
+chks_raw <- chks_raw %>% 
+  mutate(rep = row_number())
 
-QAdups$tdn_dups_cv <- (df3$sds/df3$mean) * 100
-QAdups$tdn_dups_cv_flag <-  ifelse(QAdups$tdn_dups_cv <10, 'YES', 'NO, rerun')
 
-head(QAdups)
+#RSV of standards 
+chks_C_rsv <- ((sd(chks_raw$npoc_raw))/mean(chks_raw$npoc_raw))
+chks_N_rsv <- ((sd(chks_raw$tdn_raw))/mean(chks_raw$tdn_raw))
 
-#plot dups output as a bar graph to easily check - want any over 10% to be red need to work on this 
-C_dups <- ggplot(data =QAdups, aes(x =sample_name, y =npoc_dups_cv, fill=npoc_dups_cv_flag)) +
+#write out to user about whether or not to continue 
+ifelse(chks_C_rsv >= chk_flag, "Carbon CHECK STANDARD RSD TOO HIGH - REASSESS", "Carbon Check Standard RSD within Range")
+ifelse(chks_N_rsv >= chk_flag, "Nitrogen CHECK STANDARD RSD TOO HIGH - REASSESS", "Nitrogen Check Standard RSD within Range")
+
+#calculate percent difference between check standards & expected concentration 
+#flag if the percent difference is over X% (defined in setup)
+#calculate percent difference of check standards 
+chks_raw$C_diff <- ((chks_raw$npoc_raw - chk_std_c)/((chks_raw$npoc_raw + chk_std_c)/2)) * 100
+chks_raw$C_diff_flag <-  ifelse(abs(chks_raw$C_diff) <= chk_conc_flag, 'YES', 'NO, rerun')
+
+chks_raw$N_diff <- ((chks_raw$tdn_raw - chk_std_n)/((chks_raw$tdn_raw + chk_std_n)/2)) * 100
+chks_raw$N_diff_flag <-  ifelse(abs(chks_raw$N_diff) <= chk_conc_flag, 'YES', 'NO, rerun')
+
+#now plot the Ch4 concentrations and the CO2 concentrations vs. the expected concentration 
+#then also make the color the percent difference between the expected and observed concentration
+c_chks <-  ggplot(data = chks_raw, aes(x = rep, y = npoc_raw, fill=C_diff_flag)) +
        geom_bar(stat = 'identity') + 
-        theme_classic() + labs(x= "Sample ID", y="CV of NPOC Dups (%)") + 
-        scale_fill_manual(values = c("YES" = "darkgreen", "NO, rerun" = "red")) +
-        theme(legend.position="none") +  geom_hline(yintercept=10, linetype="dashed", 
-                color = "black", size=1)  + 
-              guides(fill=guide_legend(title="CV Between Dups <10%")) +
-        theme(axis.text.x = element_text(angle = 90, hjust = 0.5))
+        scale_fill_manual(values = c("YES" = "darkgreen", "NO, rerun" = "darkgrey")) +
+        theme_classic() + labs(x= " ", y="NPOC (mg/L)", title="Check Stds: NPOC") + 
+        theme(legend.position="bottom") +  geom_hline(yintercept=chk_std_c,
+              linetype="dashed", color = "black", linewidth=1) + 
+              guides(fill=guide_legend(title="% Difference <10%"))
 
 
-N_dups <- ggplot(data =QAdups, aes(x =sample_name, y =tdn_dups_cv, fill=tdn_dups_cv_flag)) +
+n_chks <-  ggplot(data = chks_raw, aes(x = rep, y = tdn_raw, fill=N_diff_flag)) +
        geom_bar(stat = 'identity') + 
-        theme_classic() + labs(x= "Sample ID", y="CV of TN Dups (%)") + 
-          scale_fill_manual(values = c("YES" = "darkgreen", "NO, rerun" = "red")) +
-        theme(legend.position="none") +  geom_hline(yintercept=10, linetype="dashed", 
-                color = "black", size=1) + 
-              guides(fill=guide_legend(title="CV Between Dups <10%"))+
-        theme(axis.text.x = element_text(angle = 90, hjust = 0.5))
+       scale_fill_manual(values = c("YES" = "darkgreen", "NO, rerun" = "darkgrey")) +
+        theme_classic() + labs(x= " ", y="TN  (mg/L)", title="Check Stds: TN") + 
+        theme(legend.position="bottom") +  geom_hline(yintercept=chk_std_n,
+              linetype="dashed",  color = "black", linewidth=1) + 
+              guides(fill=guide_legend(title="% Difference <10%"))
 
-ggarrange(C_dups, N_dups,ncol=2, nrow=1)
-
+ggarrange(c_chks, n_chks, nrow=1, ncol=2)
 
 #calculate the percent of check standards that are within the range based on the flag 
-c_dups_percent <- (sum(QAdups$npoc_dups_cv_flag == "YES")/nrow(QAdups))*100
-n_dups_percent <- (sum(QAdups$tdn_dups_cv_flag == "YES")/nrow(QAdups))*100
+c_chks_percent <- (sum(chks_raw$C_diff_flag == "YES")/nrow(chks_raw))*100
+n_chks_percent <- (sum(chks_raw$N_diff_flag == "YES")/nrow(chks_raw))*100
 
 #report out if flags indicate need for rerun
-ifelse(c_dups_percent >= chks_flag, ">60% of Carbon Duplicates have a CV <10%",
-       "<60% of Carbon Duplicates have a CB <10% - REASSESS")
-ifelse(n_dups_percent >= chks_flag, ">60% of Nitrogen Duplicates have a CV <10%",
-       "<60% of Nitrogen Duplicates have a CB <10% - REASSESS")
+ifelse(c_chks_percent >= chks_flag, ">60% of Carbon Check Standards are within range of the expected concentration",
+       "<60% of Carbon Check Standards are within range of the expected concentration - REASSESS")
+ifelse(n_chks_percent >= chks_flag,">60% of Nitrogen Check Standards are within range of the expected concentration",
+       "<60% of Nitrogen Check Standards are within range of the expected concentration - REASSESS")
 
-#write out a flag to the sample dataframe if more than 60% of the dups have CVs out of range 
-if (c_dups_percent <= chks_flag) {
+#write out a flag to the sample dataframe if less than 60% of the checks are within the expected CV
+if (c_chks_percent <= chks_flag) {
   dat_raw$npoc_flag <- ifelse(
-    dat_raw$npoc_flag != "",
-    paste0(dat_raw$npoc_flag, "; NPOC dups out of range"),
-    "NPOC dups out of range"
+    grepl("NPOC checks out of range", dat_raw$npoc_flag),
+    dat_raw$npoc_flag,
+    ifelse(
+      dat_raw$npoc_flag != "",
+      paste0(dat_raw$npoc_flag, "; NPOC checks out of range"),
+      "NPOC checks out of range"
+    )
   )
 }
 
-if (n_dups_percent <= chks_flag) {  # assuming you have tn_chks_percent similarly
+if (n_chks_percent <= chks_flag) {
   dat_raw$tdn_flag <- ifelse(
-    dat_raw$tdn_flag != "",
-    paste0(dat_raw$tdn_flag, "; TN dups out of range"),
-    "TN dups out of range"
+    grepl("TN checks out of range", dat_raw$tdn_flag),
+    dat_raw$tdn_flag,
+    ifelse(
+      dat_raw$tdn_flag != "",
+      paste0(dat_raw$tdn_flag, "; TN checks out of range"),
+      "TN checks out of range"
+    )
   )
 }
+
+```
+
+\newpage
+
+
+\newpage
+My "duplicates" are not duplicates, they are filtered vs unfiltered of the same samples. Therefore I removed the duplicates chunk and replaced with the filtered vs unfiltered analysis. 
+
+## Assess Filtered vs Unfiltered Samples
+
+```{r filtered}
+## Assess Filtered vs Unfiltered Samples
+
+cat("Assess Filtered vs Unfiltered Samples")
+
+# Define CV threshold (%)
+filter_cv_threshold <- 10
+
+# Preserve original data for rerunning chunk
+if (!exists("dat_raw_original")) {
+  dat_raw_original <- dat_raw
+}
+
+dat_raw <- dat_raw_original
+
+# Preserve original column names
+original_cols <- names(dat_raw)
+
+# Extract filtered samples
+dups <- dat_raw %>%
+  filter(str_detect(sample_name, "_filtered$")) %>%
+  transmute(
+    sample_name = str_remove(sample_name, "_filtered$"),
+    npoc_filtered = npoc_raw,
+    tdn_filtered = tdn_raw
+  )
+
+# Extract unfiltered samples and join filtered concentrations
+dat_raw2 <- dat_raw %>%
+  filter(!str_detect(sample_name, "_filtered$")) %>%
+  left_join(dups, by = "sample_name") %>%
+  rename(
+    npoc_unfiltered = npoc_raw,
+    tdn_unfiltered = tdn_raw
+  ) %>%
+
+  # Calculate CV between filtered and unfiltered samples
+  mutate(
+    npoc_dups_cv = 
+      (abs(npoc_unfiltered - npoc_filtered) / sqrt(2)) /
+      ((npoc_unfiltered + npoc_filtered) / 2) * 100,
+
+    tdn_dups_cv = 
+      (abs(tdn_unfiltered - tdn_filtered) / sqrt(2)) /
+      ((tdn_unfiltered + tdn_filtered) / 2) * 100,
+
+    # Determine whether to use filtered concentrations
+    use_filtered_c = !is.na(npoc_dups_cv) &
+      npoc_dups_cv >= filter_cv_threshold,
+
+    use_filtered_n = !is.na(tdn_dups_cv) &
+      tdn_dups_cv >= filter_cv_threshold,
+
+    # Assign selected concentrations to original column names
+    npoc_raw = if_else(
+      use_filtered_c, npoc_filtered, npoc_unfiltered
+    ),
+
+    tdn_raw = if_else(
+      use_filtered_n, tdn_filtered, tdn_unfiltered
+    ),
+
+    # Record concentration source for QA/QC
+    npoc_source = if_else(
+      use_filtered_c, "Filtered", "Unfiltered"
+    ),
+
+    tdn_source = if_else(
+      use_filtered_n, "Filtered", "Unfiltered"
+    )
+  )
+
+# Function to append flags without duplication
+add_flag <- function(existing, condition, new_flag) {
+  existing <- coalesce(existing, "")
+
+  if_else(
+    condition & !grepl(new_flag, existing, fixed = TRUE),
+    if_else(
+      existing == "",
+      new_flag,
+      paste0(existing, "; ", new_flag)
+    ),
+    existing
+  )
+}
+
+# Flag samples where filtered concentrations were selected
+dat_raw2 <- dat_raw2 %>%
+  mutate(
+    npoc_flag = add_flag(
+      npoc_flag, use_filtered_c,
+      "Filtered NPOC concentration used"
+    ),
+    tdn_flag = add_flag(
+      tdn_flag, use_filtered_n,
+      "Filtered TN concentration used"
+    )
+  )
+
+# Retain detailed QA/QC dataframe of paired samples
+QAdups <- dat_raw2 %>%
+  filter(!is.na(npoc_filtered) | !is.na(tdn_filtered))
+
+# Plot NPOC filtration differences
+C_dups <- ggplot(
+  QAdups,
+  aes(x = sample_name, y = npoc_dups_cv,
+      fill = npoc_source)
+) +
+  geom_col() +
+  scale_fill_manual(values = c(
+    "Unfiltered" = "darkgreen",
+    "Filtered" = "orange"
+  )) +
+  geom_hline(
+    yintercept = filter_cv_threshold,
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  theme_classic() +
+  labs(
+    x = "Sample ID",
+    y = "Filtered vs Unfiltered NPOC CV (%)",
+    fill = "Concentration used"
+  ) +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 90, hjust = 0.5)
+  )
+
+# Plot TN filtration differences
+N_dups <- ggplot(
+  QAdups,
+  aes(x = sample_name, y = tdn_dups_cv,
+      fill = tdn_source)
+) +
+  geom_col() +
+  scale_fill_manual(values = c(
+    "Unfiltered" = "darkgreen",
+    "Filtered" = "orange"
+  )) +
+  geom_hline(
+    yintercept = filter_cv_threshold,
+    linetype = "dashed",
+    linewidth = 1
+  ) +
+  theme_classic() +
+  labs(
+    x = "Sample ID",
+    y = "Filtered vs Unfiltered TN CV (%)",
+    fill = "Concentration used"
+  ) +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 90, hjust = 0.5)
+  )
+
+ggarrange(C_dups, N_dups, ncol = 2, nrow = 1)
+
+# Summarize filtration effects
+QAdups %>%
+  summarise(
+    n_paired_samples = n(),
+    n_filtered_c = sum(use_filtered_c),
+    n_filtered_n = sum(use_filtered_n),
+    percent_filtered_c = mean(use_filtered_c) * 100,
+    percent_filtered_n = mean(use_filtered_n) * 100
+  )
+
+# Review individual concentration selections
+QAdups %>%
+  select(
+    sample_name,
+    npoc_unfiltered, npoc_filtered,
+    npoc_dups_cv, npoc_raw, npoc_source,
+    tdn_unfiltered, tdn_filtered,
+    tdn_dups_cv, tdn_raw, tdn_source
+  )
+
+# Return selected concentrations to original dataframe
+# Retain original column names and order
+dat_raw <- dat_raw2 %>%
+  select(all_of(original_cols))
 
 ```
 
@@ -655,7 +856,7 @@ if (n_dups_percent <= chks_flag) {  # assuming you have tn_chks_percent similarl
 cat("Sample Flagging")
 
 #Flagging data if the concentration is outside the standards range and based on blanks
-dat_flagged <- dat_raw %>%
+dat_flagged_a <- dat_raw %>%
   mutate(
     npoc_flag = if_else(
       npoc_raw > top_std_c,
@@ -740,13 +941,23 @@ print(n_samples_flag)
 cat("Visualize Data")
 
 #remove duplicates from the dataframe
-dat_flagged <- dat_flagged %>%
-  filter(!str_detect(sample_name, "_dup$"))
+dat_flagged <- dat_flagged_a %>%
+  filter(!str_detect(sample_name, "_dup$")) %>%
+    filter(!str_detect(sample_name, "_filtered")) %>%
+    full_join(mapping, by= "sample_name") %>%
+    rename(random_id = sample_name,
+           sample_name = `Sample Name`) %>%
+    dplyr::select(-Number, -Plot, -Notes)
+
+#Plot samples to get a first look at concentrations (sanity check)
+#IDs <- data.frame(do.call('rbind', #strsplit(as.character(dat_flagged$sample_name),'_',fixed=TRUE)))
+#colnames(IDs) <- c("Site_Code" ,"Plot", "Grid_Square", "Random")
+#head(IDs)
 
 #Plot samples to get a first look at concentrations (sanity check)
 IDs <- data.frame(do.call('rbind', strsplit(as.character(dat_flagged$sample_name),'_',fixed=TRUE)))
-colnames(IDs) <- c("Site_Code" ,"Plot", "Grid_Square", "Depth_cm", "Date")
-#head(IDs)
+colnames(IDs) <- c("Site_Code" ,"Plot", "Grid_Square",  "Depth", "Date")
+head(IDs)
 
 #rejoin them to the dataframe
 dat_florplot <- cbind(IDs, dat_flagged)
@@ -800,6 +1011,8 @@ dat_flagged <- dat_flagged %>%
 ```
 
 ## Add in/check metadata 
+
+Come back here --- need to bring in the metadata differently since using random IDs. Ideally do this before the previous chunk. 
 ```{r, check sample ids with metadata, echo=FALSE}
 
 cat("Check Sample IDs with Metadata")
@@ -814,20 +1027,68 @@ dat_flagged1 <- dat_flagged %>%
          depth = stringr::str_extract(sample_name, "15cm|30cm|50cm"), 
          date = stringr::str_extract(sample_name, "[0-9]{8}"),
          sample_name = paste0("TMP", "_", plot, "_", grid, "_", depth, "_", date)) %>%
- select(-c(plot))
+ select(-c(random_id)) %>%
+     mutate(Plot = case_when(plot == 'SW' ~ "Saltwater", 
+                               plot == 'FW' ~ "Freshwater", 
+                               plot == 'C' ~ "Control"))
 
-#check if metadata was recorded for each of the samples run 
-dat_flagged1 %>%
-  mutate(raw_metadata = case_when(
-    sample_name %in% raw_metadata$sample_name ~ TRUE,
-    TRUE ~ FALSE
-  )) %>%
-  select(sample_name, raw_metadata) %>%
-  print()
+#check if metadata was recorded for each of the samples run and merge in volumes.
 
-#join in the metadata to the data 
+
+## Validate Sample Metadata and Assign Volume
+## Validate Sample Metadata and Assign Volume
+
+# Create monthly matching variable from sampling date
+dat_flagged1 <- dat_flagged1 %>%
+  mutate(
+    sampling_month = floor_date(mdy(date), unit = "month")
+  )
+
+# Define matching columns
+match_cols <- c(
+  "Plot" = "plot",
+  "grid",
+  "depth",
+  "sampling_month"
+)
+
+# Identify samples without matching metadata
+unmatched_samples <- dat_flagged1 %>%
+  anti_join(metadata, by = match_cols, na_matches = "never")
+
+cat("Number of unmatched samples:", nrow(unmatched_samples), "\n")
+
+print(unmatched_samples %>%
+  select(sample_name, Plot, grid, depth, sampling_month))
+
+# Merge analytical data with volume metadata
 merged_data <- dat_flagged1 %>%
-  left_join(raw_metadata, by = "sample_name")
+  select(-any_of("total_vol_ml")) %>%
+  left_join(
+    metadata %>%
+      select(plot, grid, depth, sampling_month, total_vol_ml),
+    by = match_cols,
+    relationship = "many-to-one",
+    na_matches = "never"
+  ) %>%
+  select(-sampling_month, -plot)
+
+# Summarize metadata matching
+merged_data %>%
+  summarise(
+    total_samples = n(),
+    unmatched_samples = nrow(unmatched_samples),
+    matched_volumes = sum(!is.na(total_vol_ml)),
+    missing_volumes = sum(is.na(total_vol_ml)),
+    zero_volumes = sum(total_vol_ml == 0, na.rm = TRUE)
+  )
+
+# Review samples with missing or zero collection volumes
+cat("Samples with missing or zero collection volumes:\n")
+
+merged_data %>%
+  filter(is.na(total_vol_ml) | total_vol_ml == 0) %>%
+  select(sample_name, Plot, grid, depth, date, total_vol_ml)
 
 ```
 
@@ -838,37 +1099,61 @@ cat("Export Processed Data")
 
 #Prepare data to be exported - if there is anything else to add 
 #Add any necessary identifiers to the samples  ### VERY IMPORTANT AND STANDARD FOR PROJECT ####
-  #example read in sample IDs list and merge 
-  #create required ID columns in R, etc. 
-final_data <- merged_data %>% 
-  #select(Project, Plot, grid, sample_name, Vial_ID, date, ) %>%
-  mutate(
-    #Project = "COMPASS",   # new column with same value on every row
-    #Experiment = "TEMPEST",
-    Run_notes = run_notes     # new column with notes about the run
-  ) 
+ ## Prepare Final Data for Export
 
-#this needs altered to match the tempest metadata and clean up 
-final_data <- final_data %>%
-  rename(
-    npoc_mgL = npoc_raw, 
-    tdn_mgL = tdn_raw,
-    Analysis_runtime = run_datetime, 
-    Field_notes = Notes, 
-    Depth_cm = depth, 
-    Grid = grid,
-    sample_type = Analyte,
-    # add more rename pairs as needed
+final_data <- merged_data %>%
+
+  # Standardize project identifiers and metadata
+  mutate(
+    Project = "COMPASS: TEMPEST",
+    plot = recode(
+      Plot,
+      "Control" = "C",
+      "Freshwater" = "FW",
+      "Saltwater" = "SW"
+    ),
+    grid = str_to_upper(grid),
+    sample_type = "DOC",
+    Depth_cm = as.numeric(str_remove(depth, "cm")),
+    Run_notes = run_notes,
+
+    # Standardize collection dates
+    date = format(mdy(date), "%Y%m%d"),
+    Collection_Date_YYYYMMDD = date,
+
+    # Construct standardized vial ID
+    Vial_ID = paste(plot, grid, sample_type, date, sep = "_"),
+
+    # Populate unavailable metadata fields
+    Field_notes = NA_character_,
+    Evacuation_date_YYYMMDD = NA_character_,
+    Collection_Start_Time_24hrs = NA_character_,
+    Collection_End_Time_24hrs = NA_character_,
+    EST_EDT = NA_character_
   ) %>%
+
+  # Standardize column names
+  rename(
+    npoc_mgL = npoc_raw,
+    tdn_mgL = tdn_raw,
+    Analysis_runtime = run_datetime,
+    Volume_mL = total_vol_ml
+  ) %>%
+
+  # Match standardized project export columns and order
   select(
-    Project, Plot, Grid, Depth_cm, sample_type, Vial_ID, date, 
-    npoc_mgL, npoc_uM, npoc_flag, tdn_mgL, tdn_uM, tdn_flag, Analysis_runtime,
-    Run_notes, Field_notes, Evacuation_date_YYYYMMDD, Collection_Date_YYYYMMDD, 
-    Collection_Start_Time_24hrs, Collection_End_Time_24hrs, EST_EDT, Volume_mL
-    # list columns in the order you want them
+    Project, plot, grid, Depth_cm, sample_type, Vial_ID, date,
+    npoc_mgL, npoc_uM, npoc_flag,
+    tdn_mgL, tdn_uM, tdn_flag,
+    Analysis_runtime, Run_notes, Field_notes,
+    Evacuation_date_YYYMMDD, Collection_Date_YYYYMMDD,
+    Collection_Start_Time_24hrs, Collection_End_Time_24hrs,
+    EST_EDT, Volume_mL
   )
 
+# Review final dataframe
 head(final_data)
+glimpse(final_data)
 
 #will put final data in processed data folder 
   write.csv(final_data, processed_file_name)
